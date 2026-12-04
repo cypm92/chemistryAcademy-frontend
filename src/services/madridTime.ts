@@ -74,3 +74,52 @@ export function classEndsByMadridCutoff(starts: Date, durationSlots: number): bo
   const end = madridInput(new Date(starts.getTime() + durationSlots * 30 * 60 * 1000))
   return end.slice(0, 10) === start.slice(0, 10) && end.slice(11) <= "22:00"
 }
+
+// Helper to format date as YYYY-MM-DD for comparison
+function dateKeyFormat(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+// Check if a period can be navigated to by a student (not admin).
+// - Week: cannot navigate before minDate (Monday of current week)
+// - Month/Year: cannot navigate before current month/year (determined by todayDate)
+export function isNavigablePeriod(date: Date, minDate: Date, view: 'week' | 'month' | 'year', todayDate: Date = minDate): boolean {
+  if (view === 'week') {
+    // Student cannot navigate to a week that starts before minDate
+    return dateKeyFormat(mondayStart(date)) >= dateKeyFormat(minDate);
+  }
+  if (view === 'month') {
+    // Student cannot navigate to a month before the current month (use todayDate for current month)
+    return date.getFullYear() > todayDate.getFullYear() ||
+           (date.getFullYear() === todayDate.getFullYear() && date.getMonth() >= todayDate.getMonth());
+  }
+  // view === 'year'
+  // Student cannot navigate to a year before the current year
+  return date.getFullYear() >= todayDate.getFullYear();
+}
+
+// Check if a date is before minDate (used to gray out past days in month view)
+export function isDateBefore(date: Date, minDate: Date): boolean {
+  const dateStr = dateKeyFormat(date);
+  const minStr = dateKeyFormat(minDate);
+  return dateStr < minStr;
+}
+
+// Check if cursor is at the current week (for disabling the previous week button)
+export function isCurrentWeek(date: Date, minDate: Date): boolean {
+  const cursorMonday = dateKeyFormat(mondayStart(date));
+  const minMonday = dateKeyFormat(mondayStart(minDate));
+  return cursorMonday === minMonday;
+}
+
+// Check if cursor is at the current month (for disabling the previous month button)
+// Use todayDate to determine current month (default to minDate if not provided)
+export function isCurrentMonth(date: Date, minDate: Date, todayDate: Date = minDate): boolean {
+  return date.getFullYear() === todayDate.getFullYear() && date.getMonth() === todayDate.getMonth();
+}
+
+// Check if cursor is at the current year (for disabling the previous year button)
+// Use todayDate to determine current year (default to minDate if not provided)
+export function isCurrentYear(date: Date, minDate: Date, todayDate: Date = minDate): boolean {
+  return date.getFullYear() === todayDate.getFullYear();
+}

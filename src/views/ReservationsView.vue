@@ -5,7 +5,7 @@ import { api, errorMessage } from "../services/api";
 import { validAvailability } from "../services/availability";
 import { session } from "../services/session";
 import ReminderSettings from "../components/ReminderSettings.vue";
-import { classEndsByMadridCutoff, MADRID, madridInput, madridToUtc, madridCalendarDate, shiftCalendarPeriod, mondayStart, isWeekend, canCancelBooking } from "../services/madridTime";
+import { classEndsByMadridCutoff, MADRID, madridInput, madridToUtc, madridCalendarDate, shiftCalendarPeriod, mondayStart, isWeekend, canCancelBooking, isNavigablePeriod, isDateBefore, isCurrentWeek, isCurrentMonth, isCurrentYear } from "../services/madridTime";
 
 type CalendarView = "week" | "month" | "year";
 const view = ref<CalendarView>("week");
@@ -81,6 +81,23 @@ const months = [
   "Diciembre",
 ];
 const isAdmin = computed(() => session.user?.role === "admin");
+const todayDate = computed(() => madridCalendarDate()); // Today's date in Madrid calendar
+const minDate = computed(() => mondayStart(todayDate.value)); // Monday of current week (minimum navigable date for students)
+
+// Helpers for simplified template conditions
+function isDayLocked(day: Date) {
+  return !isAdmin.value && isDateBefore(day, minDate.value);
+}
+function isMonthLocked(monthIndex: number) {
+  return !isAdmin.value && monthIndex < todayDate.value.getMonth() && cursor.value.getFullYear() === todayDate.value.getFullYear();
+}
+function prevButtonDisabled() {
+  if (isAdmin.value) return false;
+  if (view.value === 'week') return isCurrentWeek(cursor.value, minDate.value);
+  if (view.value === 'month') return isCurrentMonth(cursor.value, minDate.value, todayDate.value);
+  if (view.value === 'year') return isCurrentYear(cursor.value, minDate.value, todayDate.value);
+  return false;
+}
 const myBookings = computed(() =>
   events.value.filter((event) => event.is_mine),
 );
@@ -360,15 +377,35 @@ async function loadStudents() {
   } catch (err) { error.value = `No se pudieron cargar los alumnos. ${errorMessage(err)}`; }
 }
 function changePeriod(direction: number) {
+  if (!isAdmin.value && direction < 0) {
+    // Student: check if would go before minDate/current month/year
+    const nextCursor = shiftCalendarPeriod(cursor.value, view.value, direction);
+    if (!isNavigablePeriod(nextCursor, minDate.value, view.value, todayDate.value)) {
+      return; // Don't navigate before limit
+    }
+  }
   cursor.value = shiftCalendarPeriod(cursor.value, view.value, direction);
 }
 function setView(value: string) {
   view.value = value as CalendarView;
+  // For students: if cursor falls before limit after view change, adjust
+  // Week: limit is minDate; Month/Year: limit is todayDate
+  if (!isAdmin.value) {
+    const limitDate = view.value === 'week' ? minDate.value : todayDate.value;
+    if (!isNavigablePeriod(cursor.value, minDate.value, view.value, limitDate)) {
+      cursor.value = new Date(limitDate);
+    }
+  }
 }
 function chooseDate(date: Date) {
   selectedDate.value = new Date(date);
   cursor.value = new Date(date);
   view.value = "week";
+  // For students: ensure we don't navigate to week before minDate
+  if (!isAdmin.value && !isNavigablePeriod(cursor.value, minDate.value, view.value)) {
+    cursor.value = new Date(minDate.value);
+    selectedDate.value = new Date(minDate.value);
+  }
   // Avoid dragging an admin time range selected for a different day onto this one.
   adminStartSlot.value = "";
   adminEndSlot.value = "";
@@ -604,7 +641,7 @@ onMounted(() => { void load(); void loadStudents(); });
     <div class="reservation-layout">
       <section class="calendar-panel">
         <header class="calendar-head">
-          <button class="calendar-nav" @click="changePeriod(-1)">‹</button>
+          <button class="calendar-nav" aria-label="Periodo anterior" :disabled="prevButtonDisabled()" @click="changePeriod(-1)">‹</button>
           <h2>{{ title }}</h2>
           <div class="calendar-head-actions">
             <button class="calendar-nav" aria-label="Periodo siguiente" @click="changePeriod(1)">›</button>
@@ -684,25 +721,30 @@ onMounted(() => { void load(); void loadStudents(); });
               'month-day',
               {
                 muted: day.getMonth() !== cursor.getMonth(),
+                locked: isDayLocked(day),
                 selected: sameDay(day, selectedDate),
                 today: sameDay(day, madridCalendarDate()),
                 weekend: isWeekend(day),
               },
             ]"
+            :disabled="isDayLocked(day)"
             @click="chooseDate(day)"
           >
             <b>{{ day.getDate() }}</b
-            ><span
-              v-for="event in eventsForDay(day).slice(0, 3)"
-              :key="event.id"
-              :class="['month-event', eventClass(event)]"
-              @click.stop="openCalendarEvent(event)"
-              >{{
-                event.is_mine
-                  ? statusLabel(event.status)
-                  : statusLabel(event.status)
-              }}</span
-            >
+            ><template v-if="!isDayLocked(day)">
+              <span
+                v-for="event in eventsForDay(day).slice(0, 3)"
+                :key="event.id"
+                :class="['month-event', eventClass(event)]"
+                @click.stop="openCalendarEvent(event)"
+              >
+                {{
+                  event.is_mine
+                    ? statusLabel(event.status)
+                    : statusLabel(event.status)
+                }}
+              </span>
+            </template>
           </button>
         </div>
         <div v-else class="year-calendar">
@@ -710,6 +752,7 @@ onMounted(() => { void load(); void loadStudents(); });
             v-for="monthIndex in 12"
             :key="monthIndex"
             class="year-month"
+            :disabled="isMonthLocked(monthIndex - 1)"
             @click="
               cursor = new Date(cursor.getFullYear(), monthIndex - 1, 1);
               view = 'month';
@@ -717,14 +760,17 @@ onMounted(() => { void load(); void loadStudents(); });
           >
             <b>{{ months[monthIndex - 1] }}</b
             ><span
+              v-if="!isMonthLocked(monthIndex - 1)"
               >{{
                 events.filter((event) => {
                   const date = madridCalendarDate(event.starts_at);
-                  return (
-                    date.getFullYear() === cursor.getFullYear() &&
-                    date.getMonth() === monthIndex - 1 &&
-                    event.status !== "declined"
-                  );
+                  const isMonthMatching = date.getFullYear() === cursor.getFullYear() && date.getMonth() === monthIndex - 1;
+                  if (!isMonthMatching || event.status === "declined") return false;
+                  // For current month, exclude events before minDate (for students only)
+                  if (!isAdmin && cursor.getFullYear() === todayDate.getFullYear() && monthIndex - 1 === todayDate.getMonth()) {
+                    return !isDateBefore(date, minDate);
+                  }
+                  return true;
                 }).length
               }}
               reservas</span
